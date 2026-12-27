@@ -115,6 +115,9 @@ def process_file_pair(file_info_1, file_info_2, output_dir, previous_filepath=No
         # Find start micros for the two files, tolerant of rearranged packets.
         start_micros_1 = estimate_start_micros(unrolled_micros[:micros_1.size])
         start_micros_2 = estimate_start_micros(unrolled_micros[micros_1.size:])
+        # The ADC clock and the system clock should be identical, so if the difference is more than 3 seconds, don't try to interpolate across that.
+        if abs((start_micros_2 - start_micros_1) / 1e6 - (file_info_2['dt'] - file_info_1['dt']).total_seconds()) > 3:
+            raise ValueError(f"{file_info_2['filename']} is not a continuation of {file_info_1['filename']}")
         # get indicies that sort the times (and the ADC readings) into the order they were recorded
         order = np.argsort(unrolled_micros)
         # Drop any packets recorded before the start of the first file (they were accounted for in the previous file)
