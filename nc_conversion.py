@@ -22,31 +22,16 @@ def compress_all(nc_grids, min_dims=1):
 
 
 def interpolate_across_system_times(ds, SAMPLE_RATE=9600):
-    
-    nominal_dt = 1.0/SAMPLE_RATE
-    good_sample_thresh = (3*nominal_dt)
-
-    bad_adc = (ds['ADC'].values < 0.0) 
-    adc_minus_system = (ds['dt_adc']-ds['dt_system']).values
-    adc_minus_system[bad_adc] = np.nan
-    jump = np.diff(adc_minus_system, prepend=np.nan)
-
-    # Also blank out the ADC and ADC microseconds where we have bad data.
-    ds['dt_adc'] = ds.dt_adc.where(~bad_adc, other=np.nan)
-    ds['dt_system'] = ds.dt_system.where(~bad_adc, other=np.nan)
-    
-    is_jump = np.abs(jump) > good_sample_thresh
-    jump_idx, = np.where(is_jump)
-    # Include first and last points
-    jump_idx = np.insert(jump_idx, [0,jump_idx.shape[0]], [0,adc_minus_system.shape[0]-1])
-    jump = jump[jump_idx]
-    
-    all_samples = np.arange(adc_minus_system.shape[0])
-    offset_curve = np.interp(all_samples,
-                             jump_idx,
-                             adc_minus_system[jump_idx])
+    # difference between the two clocks, ignoring samples with a negative ADC reading
+    adc_minus_system = (ds['dt_adc'] - ds['dt_system']).where(~(ds['ADC'] < 0)).values
+    # anchor points: anywhere the difference jumps by more than 3 samples, plus the first and last sample
+    is_anchor = np.abs(np.diff(adc_minus_system, prepend=np.nan)) > 3 * (1.0 / SAMPLE_RATE)
+    is_anchor[[0, -1]] = True
+    anchor_idx = np.flatnonzero(is_anchor)
+    # draw straight lines between the anchor points, and shift the times to match
+    offset_curve = np.interp(np.arange(is_anchor.size), anchor_idx, adc_minus_system[anchor_idx])
     correction = offset_curve - adc_minus_system
-    ds['time'] = ds.time_uncorrected - (correction*1e9).astype('timedelta64[ns]')
+    ds['time'] = ds.time_uncorrected - (correction * 1e9).astype('timedelta64[ns]')
     return ds
 
 
