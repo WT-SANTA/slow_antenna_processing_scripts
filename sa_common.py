@@ -209,10 +209,15 @@ def correct_micros(adc_micros):
         if micros_diff[0] > 990 and micros_diff[0] < 1500:
             race_condition_indices = np.insert(race_condition_indices, 0, 0)
     micros_correct[race_condition_indices] += 1000
+    # The feather's micros() function is a 32-bit unsigned integer, so it rolls over every 2^32 us (~72 minutes)
     rollover_indices = np.nonzero(micros_diff < -2**31)[0] + 1
+    # In older firmware, packets could be sent out-of-order, so to prevent counting a single rollover
+    # multiple times, check for unrollovers (where the micros() value jumps forward by 2^31 and undo the correction for those jumps.
+    unrollover_indices = np.nonzero(micros_diff > 2**31)[0] + 1
     rollover_correction = np.zeros_like(micros_correct)
     correction_factor = np.iinfo(np.uint32).max + 1
     rollover_correction[rollover_indices] = correction_factor
+    rollover_correction[unrollover_indices] = -correction_factor
     micros_correct += np.cumsum(rollover_correction)
     return micros_correct
 
