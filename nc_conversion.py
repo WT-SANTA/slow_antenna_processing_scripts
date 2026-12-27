@@ -62,7 +62,14 @@ def read_single_file(file_info, previous_filepath=None):
     return micros, adc_reading
 
 
-def process_file_pair(file_info_1, file_info_2, output_dir, previous_filepath=None):
+def process_file_pair(file_info_1, file_info_2, output_dir, previous_filepath=None, SAMPLE_RATE=9600):
+    def estimate_start_micros(unrolled_micros):
+        # estimate based on the first few packets
+        first_micros = unrolled_micros[:201]
+        # find time between samples
+        nominal_dt = np.median(np.diff(first_micros))
+        # create an array of expected start times and pick the median
+        return np.median(first_micros - nominal_dt * np.arange(first_micros.size))
     # Check to see if this file has already been processed
     sensor_num = file_info_1['sensor_num']
     sensor_lat = file_info_1['lat']
@@ -117,18 +124,29 @@ def process_file_pair(file_info_1, file_info_2, output_dir, previous_filepath=No
         file_info_1['gps_err'] = 0.0
         ds['time'].attrs['time_source'] = time_source
     else:
+        sample_time_us = (1/SAMPLE_RATE) * 1e6
         # if there's no embedded GPS, then do the old fashioned time interpolation methods
         unrolled_micros = sa_common.correct_micros(np.concatenate((micros_1, micros_2)))
-        file_1_length = micros_1.size
+        # Find start micros for the two files, tolerant of rearranged packets.
+        start_micros_1 = estimate_start_micros(unrolled_micros[:micros_1.size])
+        start_micros_2 = estimate_start_micros(unrolled_micros[micros_1.size:])
+        # get indicies that sort the times (and the ADC readings) into the order they were recorded
+        order = np.argsort(unrolled_micros)
+        # Drop any packets recorded before the start of the first file (they were accounted for in the previous file)
+        order = order[unrolled_micros[order] >= start_micros_1 - sample_time_us/2]
+        # sort the unrolled micros and ADC readings, drop everything from file 2
+        unrolled_micros = unrolled_micros[order]
+        file_1_length = np.searchsorted(unrolled_micros, start_micros_2 - sample_time_us/2)  # file 1 now ends where file 2's clock starts, not at its original packet count
         time_orig_1 = np.array([file_info_1['dt']]).astype('datetime64[us]') + (unrolled_micros[0:file_1_length] - unrolled_micros[0]).astype('timedelta64[us]')
         time_orig_2 = np.array([file_info_2['dt']]).astype('datetime64[us]') + (unrolled_micros[file_1_length:] - unrolled_micros[file_1_length]).astype('timedelta64[us]')
-        adc_reading = np.concatenate((adc_reading_1, adc_reading_2))
+        adc_reading = np.concatenate((adc_reading_1, adc_reading_2))[order]
+        adc_reading_1 = adc_reading[:file_1_length]
         time_orig = np.concatenate((time_orig_1, time_orig_2))
         ds = xr.Dataset(pd.DataFrame(
                 {'ADC':adc_reading,
                 'pps_micro':unrolled_micros,
                 'time_uncorrected':time_orig})).reset_index('dim_0').drop_vars('dim_0').rename_dims({'dim_0':'sample'})
-        ds = interpolate_across_system_times(add_other_time_vars(ds))
+        ds = interpolate_across_system_times(add_other_time_vars(ds), SAMPLE_RATE=SAMPLE_RATE)
         ds = ds.drop_vars(['dt_system', 'dt_adc', 'pps_micro', 'time_uncorrected'])
         ds = ds.sortby('time')
         ds['time'].attrs['time_source'] = 'Interpolated from file timestamps and system clock'
